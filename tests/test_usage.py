@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from app import concepts, config, usage, usage_page, web
-from test_connector import (BASE, MCP, WEB, call, client, env, fake_odoo, flagged_deck, run_deck,  # noqa: F401 (fixtures)
+from test_connector import (BASE, MCP, WEB, call, client, env, fake_entra, flagged_deck, run_deck,  # noqa: F401 (fixtures)
                             sign_in, start)
 from test_pipeline import make_deck
 
@@ -162,9 +162,9 @@ def test_the_summary_counts_runs_in_the_period_by_day_and_by_week(env):
 # --- the page ---------------------------------------------------------------------------------------------------
 
 @pytest.fixture
-def owners(monkeypatch, fake_odoo):
+def owners(monkeypatch, fake_entra):
     monkeypatch.setattr(config, "USAGE_ADMINS", {"designer@prezlab.com"})
-    return fake_odoo
+    return fake_entra
 
 
 def test_owners_sign_in_and_land_on_the_usage_page_without_starting_a_run(env, owners):
@@ -175,8 +175,8 @@ def test_owners_sign_in_and_land_on_the_usage_page_without_starting_a_run(env, o
         run_deck(c, panel["base"], deck, mode="add")
         away = c.get(web.USAGE_PATH, follow_redirects=False)              # not signed in: sign in first
         assert away.status_code == 303 and away.headers["location"] == f"{WEB}?to=usage"
-        entered = c.post(f"{WEB}?to=usage", data={"login": "designer@prezlab.com", "password": "pw"},
-                         follow_redirects=False)
+        assert f'href="{web.SIGNIN_PATH}?to=usage"' in c.get(f"{WEB}?to=usage").text   # the sign-in keeps where to
+        entered = sign_in(c, to="usage")
         assert entered.headers["location"] == web.USAGE_PATH
         assert len(rows("run_started")) == 1                             # signing in here started no run
         page = c.get(web.USAGE_PATH)
@@ -195,8 +195,7 @@ def test_owners_sign_in_and_land_on_the_usage_page_without_starting_a_run(env, o
 
 def test_the_usage_page_is_for_its_owners_only(env, owners):
     with client() as c:
-        sign_in(c, "twofa@prezlab.com")
-        c.post(WEB, data={"code": "123456"})
+        sign_in(c, "colleague@prezlab.com")
         assert "Start with a deck" in c.get(WEB).text and "View usage" not in c.get(WEB).text   # no button
         assert c.get(web.USAGE_PATH).status_code == 403                                        # nor the page
         assert c.get(web.USAGE_PATH + ".csv").status_code == 403
@@ -216,8 +215,7 @@ def test_nobody_else_gets_the_usage_tab_on_the_run_page(env, owners):
         _, claude_run = start(c)                                   # Claude's runs: nobody to tell apart
         assert "usage: null" in c.get(claude_run["link"]).text
         assert "usage: " not in connector_panel()                  # nor Claude's panel
-        sign_in(c, "twofa@prezlab.com")
-        entered = c.post(WEB, data={"code": "123456"}, follow_redirects=False)
+        entered = sign_in(c, "colleague@prezlab.com")
         assert "usage: null" in c.get(entered.headers["location"]).text
 
 
@@ -226,7 +224,7 @@ def connector_panel() -> str:
     return connector.panel_html(BASE)
 
 
-def test_the_usage_page_is_off_without_owners(env, fake_odoo, monkeypatch):
+def test_the_usage_page_is_off_without_owners(env, fake_entra, monkeypatch):
     monkeypatch.setattr(config, "USAGE_ADMINS", set())
     assert not usage_page.enabled()
     with client() as c:

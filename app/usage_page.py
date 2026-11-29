@@ -1,5 +1,5 @@
 """The usage page at /web/usage (web.USAGE_PATH): what usage.py recorded, for the tool's owners. Only the people in
-ICON_USAGE_ADMINS see it, signed in with Odoo on the web page (web.py); anyone else signed in is turned away, and
+ICON_USAGE_ADMINS see it, signed in with Microsoft on the web page (web.py); anyone else signed in is turned away, and
 someone not signed in is sent to sign in first. Off without the web page or without anyone in ICON_USAGE_ADMINS.
 The CSV export (/web/usage.csv) holds the same period's events, one per row, for Excel."""
 import csv
@@ -289,7 +289,7 @@ No deck content is kept.</p></div>
 <section class="card"><h2>Searches that found nothing</h2><p class="hint">Searches in Claude: candidates for new icons.</p>{misses}</section>
 </div>
 <div class="grid">
-<section class="card"><h2>Web page users</h2><p class="hint">People signed in with Odoo.</p>{people}</section>
+<section class="card"><h2>Web page users</h2><p class="hint">People signed in with Microsoft.</p>{people}</section>
 <section class="card"><h2>Claude apps connecting</h2><p class="hint">All time, from each connection's handshake.</p>{clients}</section>
 </div>
 <section class="card"><h2>Claude API</h2><p class="hint">What picking icons used, across every deck run in the period.</p>{claude}</section>

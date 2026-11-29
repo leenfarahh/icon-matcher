@@ -9,7 +9,7 @@ designer attached to their message is sent by Claude from its code tools (attach
 follows along with get_icon_run and can add icons from the chat with choose_icons. The original deck is never changed.
 A run (deck, copy, link) is deleted after ICON_RUN_IDLE_HOURS unused, and a web page run as soon as the designer
 leaves its page. Designers never sign in: the hosted connector's address
-carries a secret instead (auth.py). People without Claude sign in with Odoo on the web page (web.py) and start runs
+carries a secret instead (auth.py). People without Claude sign in with Microsoft on the web page (web.py) and start runs
 there, which open the same page at the run's private link. Hosting: connector-setup.md."""
 import hmac
 import json
@@ -900,9 +900,11 @@ def build_app(mode: str | None = None):
     server.custom_route("/health", ["GET"])(health)
     server.custom_route("/fonts/{name}", ["GET"])(font)
     server.custom_route("/favicon.png", ["GET"])(tab_icon)
-    if web.enabled():   # the web page for people without Claude, behind Odoo sign-in; the service's address leads there
-        web.check()
+    web.check()
+    if web.enabled():   # the web page for people without Claude, behind Microsoft sign-in; the service's address leads there
         server.custom_route(web.PATH, ["GET", "POST"])(web.endpoint(_start_web_run))
+        server.custom_route(web.SIGNIN_PATH, ["GET"])(web.signin)
+        server.custom_route(web.CALLBACK_PATH, ["GET"])(web.callback(_start_web_run))
         server.custom_route("/", ["GET"])(_home)
         if usage_page.enabled():   # usage, for the tool's owners (ICON_USAGE_ADMINS), signed in on the web page
             server.custom_route(web.USAGE_PATH, ["GET"])(usage_page.page)

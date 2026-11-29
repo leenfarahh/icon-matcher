@@ -85,8 +85,8 @@ changed.</p></div>
 <div class="motif" aria-hidden="true"><span></span><span></span></div></section>
 <main class="work"><div class="inner">%BODY%</div></main>
 <script>
-// Each form goes once, its button saying what's happening, as in Image Studio: a second click while Odoo answers would
-// send the same step twice. Back to a page the browser kept, its forms work again.
+// Each form goes once, its button saying what's happening: a second click while the server answers would start a
+// second run. Back to a page the browser kept, its forms work again.
 document.addEventListener("submit", function (event) {
   var form = event.target, button = form.querySelector("button[data-busy]");
   if (form.dataset.sent) { event.preventDefault(); return; }

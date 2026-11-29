@@ -23,13 +23,16 @@ services:
         sync: false
       - key: ANTHROPIC_API_KEY    # Claude picks the icons; without it, keyword matching (rougher picks)
         sync: false
-      # The web page for people without Claude (/web): Odoo sign-in, with Image Studio's values. Empty: the page is off.
-      - key: ODOO_URL
+      # The web page for people without Claude (/web): Microsoft sign-in (Entra ID), from an app registration in
+      # Prezlab's tenant whose Web redirect URI is https://<service>.onrender.com/web/callback. Empty: the page is off.
+      - key: ENTRA_TENANT_ID
         sync: false
-      - key: ODOO_DB
+      - key: ENTRA_CLIENT_ID
         sync: false
-      - key: ODOO_ALLOWED_EMAIL_DOMAIN
+      - key: ENTRA_CLIENT_SECRET
+        sync: false
+      - key: ICON_ALLOWED_EMAIL_DOMAIN
         value: prezlab.com
-      # The usage page (/web/usage): the Odoo emails allowed to see it, comma-separated. Empty: the page is off.
+      # The usage page (/web/usage): the Microsoft account emails allowed to see it, comma-separated. Empty: it's off.
       - key: ICON_USAGE_ADMINS
         sync: false

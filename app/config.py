@@ -25,11 +25,15 @@ PUBLIC_URL = (os.getenv("ICON_PUBLIC_URL") or os.getenv("RENDER_EXTERNAL_URL") o
 AUTH = os.getenv("ICON_AUTH", "").lower()       # secret | token | none; empty: picked from the settings below
 MCP_SECRET = os.getenv("ICON_MCP_SECRET", "")   # secret mode: the secret in the connector's address (/mcp/<secret>)
 MCP_TOKEN = os.getenv("ICON_MCP_TOKEN", "")     # token mode: the one shared bearer token
-# The web page for people without Claude (web.py, at /web) signs them in with their Odoo login, two-factor included, as
-# Image Studio does: the same values as Image Studio's. Off unless both URL and database are set.
-ODOO_URL = os.getenv("ODOO_URL", "").rstrip("/")
-ODOO_DB = os.getenv("ODOO_DB", "")
-ODOO_ALLOWED_EMAIL_DOMAIN = os.getenv("ODOO_ALLOWED_EMAIL_DOMAIN", "prezlab.com").strip().lower()   # "" = any
+# The web page for people without Claude (web.py, at /web) signs them in with their Prezlab Microsoft account (Entra
+# ID, entra.py), as Proposals Hub does: an app registration in Prezlab's tenant. Off unless these are set.
+ENTRA_TENANT_ID = os.getenv("ENTRA_TENANT_ID", "").strip().lower()     # Directory (tenant) ID
+ENTRA_CLIENT_ID = os.getenv("ENTRA_CLIENT_ID", "").strip().lower()     # Application (client) ID
+ENTRA_CLIENT_SECRET = os.getenv("ENTRA_CLIENT_SECRET", "").strip()     # the secret's Value, not its Secret ID
+ALLOWED_EMAIL_DOMAIN = os.getenv("ICON_ALLOWED_EMAIL_DOMAIN", "prezlab.com").strip().lower()   # "" = any in the tenant
+# Left over from the Odoo sign-in the web page used before: a service that still has it but no Microsoft settings
+# refuses to start (web.check), so a deploy can't switch the page off unnoticed.
+LEGACY_ODOO_URL = os.getenv("ODOO_URL", "").strip()
 # A run's deck, copy and link are deleted after this long unused (an open page keeps its run in use), and a run from
 # the web page as soon as the designer leaves its page.
 RUN_IDLE_HOURS = float(os.getenv("ICON_RUN_IDLE_HOURS", "1"))

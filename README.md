@@ -31,15 +31,15 @@ address with no domain. A run's deck, copy and link are deleted an hour after la
 test UI (`app/jobs.py`). Hosting on Render (`render.yaml`) and adding the connector in
 Claude: `app/connector-setup.md`.
 
-People without Claude use the same service's web page (`app/web.py`, at `/web`), signing in with their Odoo login as
-in Image Studio (`app/odoo.py`, two-factor included). Its button starts a run and opens that run's private page, the
-same page as Claude's panel. Off unless `ODOO_URL` and `ODOO_DB` are set (`app/connector-setup.md`, "Web page for
-people without Claude"). The Claude connector itself still has no sign-in.
+People without Claude use the same service's web page (`app/web.py`, at `/web`), signing in with their Prezlab
+Microsoft account as in Proposals Hub (`app/entra.py`, Entra ID; Microsoft handles the password and MFA). Its button
+starts a run and opens that run's private page, the same page as Claude's panel. Off unless the `ENTRA_` settings are
+set (`app/connector-setup.md`, "Web page for people without Claude"). The Claude connector itself still has no sign-in.
 
 **Usage** (`app/usage.py`, `app/usage_page.py`): the connector records runs started, deck runs (counts, icon ids,
 duration, Claude's tokens), icons added by hand, downloads, Claude searches that found nothing, and each Claude app's
 handshake, in `usage.db` beside the runs; never deck content. Claude runs are counted by Claude app, web page runs by
-person. The tool's owners (`ICON_USAGE_ADMINS`) see it at `/web/usage`, behind the web page's Odoo sign-in, with a CSV
+person. The tool's owners (`ICON_USAGE_ADMINS`) see it at `/web/usage`, behind the web page's Microsoft sign-in, with a CSV
 export (`app/connector-setup.md`, "Usage page").
 
 ## PL logo placeholders (app/placeholders.py)

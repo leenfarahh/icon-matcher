@@ -1,5 +1,7 @@
 """The Claude connector (app/connector.py, app/auth.py) and the test UI's runs (app/main.py, app/jobs.py), driven over
 HTTP the way Claude and a designer's browser use them. Offline: no Claude API calls."""
+import base64
+import hashlib
 import json
 import shlex
 import time
@@ -10,7 +12,7 @@ from pptx import Presentation
 from pptx.util import Inches
 from starlette.testclient import TestClient
 
-from app import auth, config, connector, jobs, odoo, pages, web
+from app import auth, config, connector, entra, jobs, pages, web
 from app.library import Library
 from test_pipeline import make_deck, make_library, pl_logo
 
@@ -27,8 +29,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "WORK_DIR", tmp_path / "jobs")
     monkeypatch.setattr(config, "LIBRARY_DIR", tmp_path / "lib")
     monkeypatch.setattr(config, "PUBLIC_URL", BASE)
-    for name in ("ODOO_URL", "ODOO_DB"):   # the web page is off unless a test sets it up (fake_odoo), whatever .env says
+    # the web page is off unless a test sets it up (fake_entra), whatever .env says
+    for name in ("ENTRA_TENANT_ID", "ENTRA_CLIENT_ID", "ENTRA_CLIENT_SECRET", "LEGACY_ODOO_URL"):
         monkeypatch.setattr(config, name, "")
+    monkeypatch.setattr(config, "ALLOWED_EMAIL_DOMAIN", "prezlab.com")
     make_library(tmp_path / "lib")
     connector._lib.clear()
     yield tmp_path
@@ -462,7 +466,7 @@ def test_a_run_lasts_while_it_is_in_use_and_is_deleted_an_hour_after(env):
         assert not run_dir.exists()
 
 
-def test_leaving_a_web_page_run_deletes_its_deck_but_a_claude_run_stays(env, fake_odoo):
+def test_leaving_a_web_page_run_deletes_its_deck_but_a_claude_run_stays(env, fake_entra):
     with client() as c:
         link = sign_in(c).headers["location"]
         page = c.get(link).text
@@ -479,7 +483,7 @@ def test_leaving_a_web_page_run_deletes_its_deck_but_a_claude_run_stays(env, fak
         assert c.post(panel["base"] + "end").status_code == 204 and (env / "jobs" / told["run_id"]).exists()
 
 
-def test_a_web_page_run_left_while_placing_icons_goes_once_it_is_done(env, fake_odoo):
+def test_a_web_page_run_left_while_placing_icons_goes_once_it_is_done(env, fake_entra):
     with client() as c:
         link = sign_in(c).headers["location"]
         run_dir = runs(env)[0].parent
@@ -572,77 +576,68 @@ def test_token_mode_needs_the_token_for_tools_but_not_for_the_run_pages(monkeypa
         assert not error and c.get(run["link"]).status_code == 200 and c.get(run["link"] + "/state").status_code == 200
 
 
-# --- the web page for people without Claude: Odoo sign-in --------------------------------------------------------
+# --- the web page for people without Claude: Microsoft sign-in --------------------------------------------------
 
-ODOO = "https://prezlab.odoo.test"
-TOTP_PAGE = '<form><input type="hidden" name="csrf_token" value="csrf-0123456789"><input name="totp_token"></form>'
-LOGIN_PAGE = ('<form><input type="hidden" name="csrf_token" value="csrf-9876543210"><input name="login">'
-              '<input type="password" name="password"></form>')
 WEB = "/web"
+TENANT = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+CLIENT_ID = "a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d"
+CLIENT_SECRET = "entra-client-secret-value"
 
 
-class FakeOdoo:
-    """Odoo's login endpoints, as Image Studio found them: designer@ signs in with a password, twofa@ also needs the
-    code 123456 (or a trusted device), client@ is a portal user. Odoo sessions are s-<uid> once signed in, p-<uid>
-    while waiting for a code. Like Odoo 17, finishing a sign-in retires the waiting session: from then on it's
-    unknown, so the code page sends it to the login page and a code posted with it fails the CSRF check."""
-    USERS = {"designer@prezlab.com": (7, False), "twofa@prezlab.com": (8, True), "client@example.com": (9, False)}
+def _jwt(claims: dict) -> str:
+    part = lambda d: base64.urlsafe_b64encode(json.dumps(d).encode()).decode().rstrip("=")   # noqa: E731
+    return f"{part({'alg': 'RS256', 'typ': 'JWT'})}.{part(claims)}.signature"
+
+
+class FakeEntra:
+    """Microsoft for Prezlab's tenant. authorize() plays the browser's visit to the sign-in page the web page sent it
+    to: the person signs in there as `email` and Microsoft returns a code. The token endpoint (what the service calls)
+    trades that code, the PKCE verifier and the client secret for an ID token, as Microsoft does. `claims` change
+    what the ID token says (another tenant, an expired token...)."""
+    current = None
 
     def __init__(self):
-        self.devices, self.passwords_sent, self.retired, self.codes_accepted = set(), 0, set(), 0
+        self.codes, self.tokens_issued, self.fail = {}, 0, None
+
+    def authorize(self, location: str, email: str, **claims) -> dict:
+        url = httpx2.URL(location)
+        assert url.host == "login.microsoftonline.com" and url.path == f"/{TENANT}/oauth2/v2.0/authorize"
+        q = dict(url.params)
+        code = f"code-{len(self.codes)}"
+        self.codes[code] = (q, {"email": email, "preferred_username": email, "name": email.split("@")[0].title(),
+                                **claims})
+        return {"code": code, "state": q["state"]}
 
     def __call__(self, request):
         from urllib.parse import parse_qs
-        cookies = dict(c.split("=", 1) for c in request.headers.get("cookie", "").split("; ") if "=" in c)
-        session, path = cookies.get("session_id", ""), request.url.path
-        if path == "/web/session/authenticate":
-            self.passwords_sent += 1
-            p = json.loads(request.content)["params"]
-            uid, twofa = self.USERS.get(p["login"].lower(), (0, False))
-            if not uid or p["password"] != "pw" or p["db"] != "prezlab":
-                return httpx2.Response(200, json={"error": {"data": {"message": "Access Denied"}}})
-            self.retired.discard(f"p-{uid}")
-            return httpx2.Response(200, json={"result": {"uid": False if twofa else uid}},
-                                   headers={"set-cookie": f"session_id={'p' if twofa else 's'}-{uid}; Path=/"})
-        if path == "/web/login":
-            return httpx2.Response(200, text=LOGIN_PAGE)
-        waiting = session.startswith("p-") and session not in self.retired
-        if path == "/web/login/totp" and request.method == "GET":
-            if not waiting:
-                return httpx2.Response(303, headers={"location": "/web/login"})
-            if cookies.get("td_id") in self.devices:
-                self.retired.add(session)
-                return httpx2.Response(303, headers={"location": "/odoo", "set-cookie": f"session_id=s-{session[2:]}"})
-            return httpx2.Response(200, text=TOTP_PAGE)
-        if path == "/web/login/totp":
-            form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-            if not waiting:
-                return httpx2.Response(400, text="Session expired (invalid CSRF token)")
-            if form.get("totp_token") != "123456" or form.get("csrf_token") != "csrf-0123456789":
-                return httpx2.Response(200, text=TOTP_PAGE)
-            self.retired.add(session)
-            self.codes_accepted += 1
-            self.devices.add(f"td-{session}")
-            return httpx2.Response(303, headers=[("location", "/odoo"), ("set-cookie", f"td_id=td-{session}; Path=/"),
-                                                 ("set-cookie", f"session_id=s-{session[2:]}; Path=/")])
-        uid = int(session[2:]) if session.startswith("s-") else 0
-        if path == "/web/session/get_session_info":
-            return httpx2.Response(200, json={"result": {"uid": uid or False}})
-        if path == "/web/dataset/call_kw":
-            login = next(k for k, v in self.USERS.items() if v[0] == uid)
-            return httpx2.Response(200, json={"result": [{"login": login, "name": login.split("@")[0], "email": login,
-                                                          "active": True, "share": uid == 9}]})
-        return httpx2.Response(404)
+        assert request.url.path == f"/{TENANT}/oauth2/v2.0/token" and request.method == "POST"
+        if self.fail:
+            raise httpx2.ConnectError("no route to Microsoft") if self.fail == "down" else AssertionError(self.fail)
+        form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        if form.get("client_id") != CLIENT_ID or form.get("client_secret") != CLIENT_SECRET:
+            return httpx2.Response(401, json={"error": "invalid_client", "error_description":
+                                              "AADSTS7000215: Invalid client secret provided.\r\nTrace ID: 1234"})
+        asked, said = self.codes.pop(form.get("code", ""), (None, None))
+        verifier = form.get("code_verifier", "").encode()
+        if (not asked or form.get("redirect_uri") != asked["redirect_uri"] or form.get("grant_type") !=
+                "authorization_code" or base64.urlsafe_b64encode(hashlib.sha256(verifier).digest()).decode().rstrip("=")
+                != asked["code_challenge"]):
+            return httpx2.Response(400, json={"error": "invalid_grant", "error_description": "AADSTS70008: expired"})
+        self.tokens_issued += 1
+        claims = {"iss": f"https://login.microsoftonline.com/{TENANT}/v2.0", "tid": TENANT, "aud": CLIENT_ID,
+                  "nonce": asked["nonce"], "exp": int(time.time()) + 3600, "oid": "0000-oid", **said}
+        return httpx2.Response(200, json={"token_type": "Bearer", "id_token": _jwt({k: v for k, v in claims.items()
+                                                                                     if v is not None})})
 
 
 @pytest.fixture
-def fake_odoo(monkeypatch):
-    fake = FakeOdoo()
-    monkeypatch.setattr(config, "ODOO_URL", ODOO)
-    monkeypatch.setattr(config, "ODOO_DB", "prezlab")
-    monkeypatch.setattr(odoo, "TRANSPORT", httpx2.MockTransport(fake))
-    monkeypatch.setattr(web, "_limits", web._Limits())
-    monkeypatch.setattr(web, "_code_steps", web._CodeSteps())
+def fake_entra(monkeypatch):
+    fake = FakeEntra()
+    monkeypatch.setattr(config, "ENTRA_TENANT_ID", TENANT)
+    monkeypatch.setattr(config, "ENTRA_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setattr(config, "ENTRA_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setattr(entra, "TRANSPORT", httpx2.MockTransport(fake))
+    monkeypatch.setattr(FakeEntra, "current", fake)
     return fake
 
 
@@ -650,24 +645,29 @@ def runs(env):
     return sorted((env / "jobs").glob("*/run.json"))
 
 
-def sign_in(c, login="designer@prezlab.com", password="pw"):
-    return c.post(WEB, data={"login": login, "password": password}, follow_redirects=False)
+def sign_in(c, email="designer@prezlab.com", to="", **claims):
+    """The browser's round trip: Sign in with Microsoft, Microsoft's page, back to the callback. Returns the
+    callback's answer."""
+    go = c.get(web.SIGNIN_PATH + (f"?to={to}" if to else ""), follow_redirects=False)
+    assert go.status_code == 303
+    return c.get(web.CALLBACK_PATH, params=FakeEntra.current.authorize(go.headers["location"], email, **claims),
+                 follow_redirects=False)
 
 
-def test_people_without_claude_sign_in_with_odoo_and_start_runs_on_the_web_page(env, fake_odoo):
+def test_people_without_claude_sign_in_with_microsoft_and_start_runs_on_the_web_page(env, fake_entra):
     with client() as c:
         assert c.get("/", follow_redirects=False).headers["location"] == WEB
         first = c.get(WEB)
-        assert first.status_code == 200 and 'name="password"' in first.text and first.headers["x-robots-tag"] == "noindex"
+        assert first.status_code == 200 and first.headers["x-robots-tag"] == "noindex"
+        assert f'href="{web.SIGNIN_PATH}">Sign in with Microsoft</a>' in first.text and 'name="password"' not in first.text
         assert c.post(WEB, data={"start": "1"}).status_code == 403 and not runs(env)   # not signed in
 
-        wrong = sign_in(c, password="nope")
-        assert wrong.status_code == 401 and "combination wasn&#x27;t recognized" in wrong.text and not c.cookies
         entered = sign_in(c)                                                     # signed in: straight to a run
         assert entered.status_code == 303 and entered.headers["location"].startswith(f"{BASE}/runs/")
         cookie = entered.headers["set-cookie"].lower()
         assert f"{web.SESSION}=" in cookie and "path=/web" in cookie and "httponly" in cookie and "samesite=lax" in cookie
         assert "designer" not in cookie                                          # sealed: the browser can't read it
+        assert not c.cookies.get(web.FLOW)                                       # the sign-in in progress is used up
         page = c.get(entered.headers["location"])
         assert page.status_code == 200 and 'source: "web"' in page.text
         state = c.get(entered.headers["location"] + "/state").json()
@@ -675,6 +675,7 @@ def test_people_without_claude_sign_in_with_odoo_and_start_runs_on_the_web_page(
 
         again = c.get(WEB)   # signed in: Start, and opening the page (a link preview too) starts nothing
         assert "Start with a deck" in again.text and "designer@prezlab.com" in again.text and len(runs(env)) == 1
+        assert "Signed in as Designer" in again.text                             # the name on the Microsoft account
         second = c.post(WEB, data={"start": "1"}, follow_redirects=False)
         assert second.status_code == 303 and second.headers["location"] != entered.headers["location"]
         assert len(runs(env)) == 2
@@ -683,107 +684,116 @@ def test_people_without_claude_sign_in_with_odoo_and_start_runs_on_the_web_page(
         assert run_deck(c, second.headers["location"] + "/", deck, mode="add").status_code == 200
 
         out = c.post(WEB, data={"signout": "1"})
-        assert "signed out" in out.text and 'name="password"' in c.get(WEB).text
+        assert "signed out" in out.text and "Sign in with Microsoft" in c.get(WEB).text
         assert c.post(WEB, data={"start": "1"}).status_code == 403 and len(runs(env)) == 2
+    assert connector._read(runs(env)[0].parent)["person"] == "designer@prezlab.com"
 
 
-def test_two_factor_asks_for_a_code_once_per_browser(env, fake_odoo):
+def test_the_sign_in_goes_to_microsoft_for_prezlabs_tenant_with_pkce(env, fake_entra):
     with client() as c:
-        asked = sign_in(c, "twofa@prezlab.com")
-        assert "Enter your code" in asked.text and "Enter your code" in c.get(WEB).text
-        sent = fake_odoo.passwords_sent
-        wrong = c.post(WEB, data={"code": "000000"})
-        assert wrong.status_code == 401 and "Enter your code" in wrong.text
-        done = c.post(WEB, data={"code": "123 456"}, follow_redirects=False)
-        assert done.status_code == 303 and fake_odoo.passwords_sent == sent      # the password went to Odoo once
-        device = c.cookies.get(web.DEVICE)
-        assert device and "td-" not in device                                     # the 2FA bypass key is sealed
-
-        c.post(WEB, data={"signout": "1"})
-        assert sign_in(c, "TwoFA@prezlab.com").status_code == 303                 # this browser: no code needed
-
-        c.post(WEB, data={"signout": "1"})
-        fake_odoo.devices.clear()                                                 # Odoo forgot the device
-        assert "Enter your code" in sign_in(c, "twofa@prezlab.com").text
-        assert 'name="password"' in c.post(WEB, data={"restart": "1"}).text and 'name="password"' in c.get(WEB).text
-
-    with client() as other:                                                       # another browser is asked
-        assert "Enter your code" in sign_in(other, "twofa@prezlab.com").text
+        go = c.get(web.SIGNIN_PATH, follow_redirects=False)
+        url = httpx2.URL(go.headers["location"])
+        q = dict(url.params)
+        assert url.scheme == "https" and url.host == "login.microsoftonline.com"
+        assert url.path == f"/{TENANT}/oauth2/v2.0/authorize"                    # single tenant, never /common
+        assert q["client_id"] == CLIENT_ID and q["response_type"] == "code" and q["response_mode"] == "query"
+        assert q["redirect_uri"] == f"{BASE}/web/callback" and q["scope"] == "openid profile email"
+        assert q["code_challenge_method"] == "S256" and len(q["code_challenge"]) == 43
+        assert len(q["state"]) >= 40 and len(q["nonce"]) >= 40 and q["state"] != q["nonce"]
+        flow = go.headers["set-cookie"].lower()
+        assert f"{web.FLOW}=" in flow and "path=/web" in flow and "httponly" in flow and "max-age=600" in flow
+        assert q["state"].lower() not in flow and q["nonce"].lower() not in flow   # sealed: verifier included
+        assert not runs(env)                                                       # opening it starts nothing
+        # Microsoft gets the secret and the verifier from the service only (checked by FakeEntra): signed in.
+        assert c.get(web.CALLBACK_PATH, params=fake_entra.authorize(go.headers["location"], "designer@prezlab.com"),
+                     follow_redirects=False).status_code == 303
+    assert fake_entra.tokens_issued == 1
 
 
-def test_a_code_sent_again_after_it_worked_still_signs_in(env, fake_odoo):
-    """A refresh, or a second click the browser sends after the first, repeats the code for an Odoo session that Odoo
-    retired when it accepted the code. The repeat's answer is the one the browser shows, so it must be the sign-in."""
+@pytest.mark.parametrize("email, claims, status, message", [
+    ("guest@client.com", {}, 401, "Only Prezlab staff accounts (@prezlab.com)"),          # a guest in the tenant
+    ("designer@prezlab.com", {"tid": "99999999-9999-4999-8999-999999999999",
+                              "iss": "https://login.microsoftonline.com/99999999-9999-4999-8999-999999999999/v2.0"},
+     502, "couldn"),                                                                       # another tenant's token
+    ("designer@prezlab.com", {"aud": "11111111-1111-4111-8111-111111111111"}, 502, "couldn"),  # for another app
+    ("designer@prezlab.com", {"nonce": "replayed"}, 502, "couldn"),                       # from another sign-in
+    ("designer@prezlab.com", {"exp": int(time.time()) - 3600}, 502, "couldn"),             # expired
+    ("not-an-email", {}, 401, "no email address"),                                        # no usable email on it
+])
+def test_only_prezlab_staff_with_a_valid_microsoft_sign_in_get_in(env, fake_entra, email, claims, status, message):
     with client() as c:
-        sign_in(c, "twofa@prezlab.com")
-        pending = c.cookies.get(web.PENDING)
-        assert c.post(WEB, data={"code": "123456"}, follow_redirects=False).status_code == 303
-    with client() as repeat:                     # the browser, still holding the code step: it never saw that answer
-        repeat.cookies.set(web.PENDING, pending)
-        again = repeat.post(WEB, data={"code": "123456"}, follow_redirects=False)
-        assert again.status_code == 303 and again.headers["location"].startswith(f"{BASE}/runs/")
-        assert repeat.cookies.get(web.SESSION) and repeat.cookies.get(web.DEVICE)
-    assert fake_odoo.codes_accepted == 1
+        refused = sign_in(c, email, **claims)
+        assert refused.status_code == status and message in refused.text.replace("&#x27;", "'")
+        assert "Sign in with Microsoft" in refused.text and not c.cookies.get(web.SESSION) and not runs(env)
+        assert "Sign in with Microsoft" in c.get(WEB).text                       # still signed out
 
 
-def test_a_double_click_on_continue_sends_the_code_to_odoo_once(env, fake_odoo, monkeypatch):
-    import asyncio
-    from concurrent.futures import ThreadPoolExecutor
-
-    async def slow(request):   # Odoo takes a moment over the code: long enough for a second click
-        if request.method == "POST" and request.url.path == "/web/login/totp":
-            await asyncio.sleep(0.3)
-        return fake_odoo(request)
-
-    monkeypatch.setattr(odoo, "TRANSPORT", httpx2.MockTransport(slow))
-    with client() as c, ThreadPoolExecutor(2) as clicks:
-        sign_in(c, "twofa@prezlab.com")
-        sent = [clicks.submit(c.post, WEB, data={"code": "123456"}, follow_redirects=False) for _ in range(2)]
-        answers = [click.result() for click in sent]
-    assert [a.status_code for a in answers] == [303, 303] and fake_odoo.codes_accepted == 1
-    assert all(a.headers["location"].startswith(f"{BASE}/runs/") for a in answers)
-
-
-def test_a_code_for_a_sign_in_odoo_already_ended_asks_to_sign_in_again(env, fake_odoo):
+def test_a_cancelled_replayed_or_forged_sign_in_leads_nowhere(env, fake_entra):
     with client() as c:
-        sign_in(c, "twofa@prezlab.com")
-        fake_odoo.retired.add("p-8")             # Odoo ended the half-finished sign-in
-        ended = c.post(WEB, data={"code": "123456"})
-        assert ended.status_code == 401 and "expired" in ended.text and "changed its login page" not in ended.text
-        assert 'name="password"' in ended.text and 'name="password"' in c.get(WEB).text
+        go = c.get(web.SIGNIN_PATH, follow_redirects=False)
+        state = dict(httpx2.URL(go.headers["location"]).params)["state"]
+        cancelled = c.get(web.CALLBACK_PATH, params={"error": "access_denied", "state": state})
+        assert cancelled.status_code == 400 and "cancelled" in cancelled.text and not c.cookies.get(web.FLOW)
 
+        go = c.get(web.SIGNIN_PATH, follow_redirects=False)
+        answer = fake_entra.authorize(go.headers["location"], "designer@prezlab.com")
+        wrong = c.get(web.CALLBACK_PATH, params={**answer, "state": "x" * 43})   # a code planted from elsewhere
+        assert wrong.status_code == 400 and "expired" in wrong.text and not c.cookies.get(web.SESSION)
+        assert c.get(web.CALLBACK_PATH, params=answer).status_code == 400       # its flow is used up already
 
-@pytest.mark.parametrize("login, message", [("client@example.com", "portal account"),
-                                            ("nobody@prezlab.com", "recognized")])
-def test_only_prezlab_staff_can_sign_in(env, fake_odoo, login, message):
-    with client() as c:
-        refused = sign_in(c, login)
-        assert refused.status_code == 401 and message in refused.text and not runs(env)
-
-
-def test_sign_in_attempts_are_rate_limited_and_forged_cookies_lead_nowhere(env, fake_odoo):
-    with client() as c:
-        codes = [sign_in(c, password="nope").status_code for _ in range(7)]
-        assert codes == [401] * 6 + [429]
+    with client() as stranger:                                                 # no sign-in started in this browser
+        assert stranger.get(web.CALLBACK_PATH, params={"code": "code-9", "state": "s"}).status_code == 400
         forged = {"Cookie": f"{web.SESSION}=" + "A" * 80}
-        assert 'name="password"' in c.get(WEB, headers=forged).text
-        assert c.post(WEB, data={"start": "1"}, headers=forged).status_code == 403 and not runs(env)
+        assert "Sign in with Microsoft" in stranger.get(WEB, headers=forged).text
+        assert stranger.post(WEB, data={"start": "1"}, headers=forged).status_code == 403
+        odoo_era = {"Cookie": f"{web.SESSION}=" + web._seal("session", {"email": "designer@prezlab.com",
+                                                                        "name": "Designer"}, 3600)}
+        assert "Sign in with Microsoft" in stranger.get(WEB, headers=odoo_era).text   # Odoo sign-ins have ended
+    assert not runs(env) and fake_entra.tokens_issued == 0
 
 
-def test_the_web_page_is_off_unless_odoo_is_set_up(env, monkeypatch):
+def test_microsoft_problems_are_explained_and_logged(env, fake_entra, monkeypatch, caplog):
+    with client() as c:
+        monkeypatch.setattr(config, "ENTRA_CLIENT_SECRET", "an-expired-secret")
+        refused = sign_in(c)
+        assert refused.status_code == 502 and "set up correctly" in refused.text
+        assert "AADSTS7000215" in caplog.text and "ENTRA_CLIENT_SECRET" in caplog.text
+        assert "Trace ID" not in caplog.text and "an-expired-secret" not in caplog.text
+        monkeypatch.setattr(config, "ENTRA_CLIENT_SECRET", CLIENT_SECRET)
+
+        fake_entra.fail = "down"
+        down = sign_in(c)
+        assert down.status_code == 502 and "responding" in down.text
+        fake_entra.fail = None
+        assert sign_in(c).status_code == 303                                     # back up: signed in
+    assert len(runs(env)) == 1
+
+
+def test_the_web_page_is_off_unless_microsoft_sign_in_is_set_up(env, monkeypatch):
     with client() as c:
         assert c.get(WEB).status_code == 404 and c.get("/").status_code == 404
-    monkeypatch.setattr(config, "ODOO_URL", ODOO)
-    with pytest.raises(RuntimeError, match="both ODOO_URL and ODOO_DB"):
+        assert c.get(web.SIGNIN_PATH).status_code == 404 and c.get(web.CALLBACK_PATH).status_code == 404
+    monkeypatch.setattr(config, "LEGACY_ODOO_URL", "https://prezlab.odoo.test")   # still set up for Odoo
+    connector.build_app("none")                                                   # here: the page is just off
+    monkeypatch.setenv("RENDER", "true")
+    with pytest.raises(RuntimeError, match="now signs in with Microsoft"):        # on Render: the old one stays up
         connector.build_app("none")
-    monkeypatch.setattr(config, "ODOO_DB", "prezlab")
-    monkeypatch.setattr(config, "ODOO_URL", "http://prezlab.odoo.test")
-    with pytest.raises(RuntimeError, match="ODOO_URL must be an https"):
+    monkeypatch.delenv("RENDER")
+    monkeypatch.setattr(config, "ENTRA_TENANT_ID", TENANT)
+    with pytest.raises(RuntimeError, match="ENTRA_TENANT_ID, ENTRA_CLIENT_ID and ENTRA_CLIENT_SECRET"):
         connector.build_app("none")
-    monkeypatch.setattr(config, "ODOO_URL", ODOO)
+    monkeypatch.setattr(config, "ENTRA_CLIENT_ID", CLIENT_ID)
+    monkeypatch.setattr(config, "ENTRA_CLIENT_SECRET", CLIENT_SECRET)
+    monkeypatch.setattr(config, "ENTRA_TENANT_ID", "prezlab.com")             # a domain, not the tenant's ID
+    with pytest.raises(RuntimeError, match="ENTRA_TENANT_ID must be the app registration's ID"):
+        connector.build_app("none")
+    monkeypatch.setattr(config, "ENTRA_TENANT_ID", TENANT)
     monkeypatch.setattr(config, "PUBLIC_URL", "http://prezlab-icons.onrender.com")
     with pytest.raises(RuntimeError, match="ICON_PUBLIC_URL must be an https"):
         web.check()
+    monkeypatch.setattr(config, "PUBLIC_URL", "https://prezlab-icons.onrender.com")
+    web.check()
+    assert entra.redirect_uri() == "https://prezlab-icons.onrender.com/web/callback"
 
 
 # --- the test UI's runs share the same apply step ---------------------------------------------------------------

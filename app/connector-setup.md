@@ -41,8 +41,8 @@ The service refuses to start without `ICON_MCP_SECRET` (it would be open to anyo
 version running. Its address comes from Render (`RENDER_EXTERNAL_URL`). Set `ICON_PUBLIC_URL` only to use another one.
 
 **Moving a service that used Odoo sign-in for the connector:** in Render, **Environment**, add `ICON_MCP_SECRET` and
-delete `ODOO_TD_ENCRYPTION_KEY`; keep `ODOO_URL`, `ODOO_DB` and `ODOO_ALLOWED_EMAIL_DOMAIN` for the web page (see
-"Web page for people without Claude"), or delete them too to keep it off. Save and deploy. The old sign-ins file
+delete `ODOO_TD_ENCRYPTION_KEY`, `ODOO_URL`, `ODOO_DB` and `ODOO_ALLOWED_EMAIL_DOMAIN` (the web page now signs in
+with Microsoft: see "Web page for people without Claude"). Save and deploy. The old sign-ins file
 (`/var/data/runs/auth.sqlite3`) is no longer read and can be deleted from the service's **Shell**. Then do step 2 with
 the new address.
 
@@ -102,41 +102,60 @@ says the deck didn't come through, and designers choose it in the panel instead.
 ## Web page for people without Claude
 
 The same service also serves Prezlab Icons as a plain web page, for colleagues who don't have Claude. They sign in
-with their Odoo login, as in Image Studio. It is the same page as Claude's panel, so it works the same way: upload
-the deck, **Run**, review, choose flagged icons, download. It needs no new service, only the Odoo settings. The Claude
-connector is unchanged: no sign-in, reached through its secret address.
+with their Prezlab Microsoft account, as in Proposals Hub. It is the same page as Claude's panel, so it works the same
+way: upload the deck, **Run**, review, choose flagged icons, download. It needs no new service, only the Microsoft
+settings. The Claude connector is unchanged: no sign-in, reached through its secret address.
 
-**Turn it on (tool owner).** In Render, open the existing service, **Environment**, and add the same values as Image
-Studio's service:
+**1. The app registration (someone with access to Prezlab's Entra admin center).** Either reuse Proposals Hub's
+registration or create one for Prezlab Icons (**App registrations**, **New registration**, "Accounts in this
+organizational directory only"). On it:
+
+- **Authentication**, **Add a platform**, **Web**, redirect URI `https://<service>.onrender.com/web/callback`
+  (exactly; for a local test also `http://localhost:8001/web/callback`). No implicit-grant boxes.
+- **Certificates & secrets**, **New client secret**: copy its **Value** (not the Secret ID) right away. It expires
+  (24 months at most); put a reminder in the calendar to make a new one before then.
+- **API permissions**: Microsoft Graph `openid`, `profile` and `email` (delegated). `User.Read`, added by default, can
+  stay. Grant admin consent so people aren't asked to consent themselves.
+
+A separate registration keeps each tool's secret and expiry apart; reusing Proposals Hub's means one more redirect URI
+on it and the same secret in both services.
+
+**2. Turn it on (tool owner).** In Render, open the existing service, **Environment**:
 
 | Setting | Value |
 | --- | --- |
-| `ODOO_URL` | e.g. `https://prezlab.odoo.com`, no trailing slash |
-| `ODOO_DB` | The Odoo database name |
-| `ODOO_ALLOWED_EMAIL_DOMAIN` | `prezlab.com` (the default), or empty to allow any |
+| `ENTRA_TENANT_ID` | The registration's **Directory (tenant) ID** (Overview) |
+| `ENTRA_CLIENT_ID` | Its **Application (client) ID** (Overview) |
+| `ENTRA_CLIENT_SECRET` | The client secret's **Value** |
+| `ICON_ALLOWED_EMAIL_DOMAIN` | `prezlab.com` (the default), or empty to allow anyone in the tenant |
 
-Save; Render redeploys. The page is then at `https://<service>.onrender.com` (which leads to `/web`); share that
-address with the team. The service refuses to start if only one of `ODOO_URL` and `ODOO_DB` is set or `ODOO_URL`
-isn't https; Render then keeps the previous version running. A service that still has these from the old Odoo
-sign-in turns the page on at its next deploy. `ODOO_TD_ENCRYPTION_KEY` isn't used.
+Delete `ODOO_URL`, `ODOO_DB` and `ODOO_ALLOWED_EMAIL_DOMAIN` if they're still there. Save; Render redeploys. The page
+is at `https://<service>.onrender.com` (which leads to `/web`); share that address with the team. The service refuses
+to start if only some of the three `ENTRA_` settings are set, if the IDs aren't the IDs from the Overview page, or if
+`ODOO_URL` is still set without them; Render then keeps the previous version running.
 
 **Use it (each person).**
 
-1. Open the address and sign in with your Odoo login and password. With two-factor on, enter the code from your
-   authenticator app; that browser isn't asked for one again for 30 days. You stay signed in for 30 days.
-2. Click **Start with a deck** (right after signing in, a run opens by itself). A private page opens for that deck,
+1. Open the address and click **Sign in with Microsoft**. Use your Prezlab account (Microsoft may skip the password if
+   the browser is already signed in to Outlook or Teams). You stay signed in for 30 days.
+2. Right after signing in, a run opens by itself; later, click **Start with a deck**. A private page opens for that deck,
    the same one Claude's panel shows, and you can run the deck again there after changes. The address bar keeps
    showing the web page, so a refresh comes back to it. Leaving or refreshing deletes the deck and its copy, so
    download the copy first.
 3. In PowerPoint, save the deck first, then upload it, check the mode, **Run**, review, **Choose flagged icons**,
    **Add chosen**, **Download deck**.
 
-**Access.** Only active internal Odoo users with an email on `ODOO_ALLOWED_EMAIL_DOMAIN` get in; portal accounts
-(clients) and archived accounts are refused. Opening the address (or a Teams or Outlook link preview) never starts a
-run; only the button does. Sign-in attempts are limited to 20 per address and 6 per login every 5 minutes. Someone
-archived in Odoo can't sign in again, but a browser already signed in keeps working until its 30 days are up; to sign
-everyone out at once, delete `/var/data/runs/web.key` from the service's **Shell**. To turn the page off, delete
-`ODOO_URL` and `ODOO_DB`.
+**Access.** Only accounts in Prezlab's tenant with an email on `ICON_ALLOWED_EMAIL_DOMAIN` get in; guests invited into
+the tenant from other companies are refused. Microsoft applies the tenant's own password, MFA and conditional-access
+rules. Opening the address (or a Teams or Outlook link preview) never starts a run; only the button, or finishing a
+sign-in, does. Someone whose account is disabled can't sign in again, but a browser already signed in keeps working
+until its 30 days are up; to sign everyone out at once, delete `/var/data/runs/web.key` from the service's **Shell**.
+To turn the page off, delete the three `ENTRA_` settings.
+
+**Troubleshooting.** "Isn't set up correctly" on the page and "Microsoft refused the client secret" in Render's logs:
+the secret is wrong or expired; make a new one and update `ENTRA_CLIENT_SECRET`. Microsoft showing an error about the
+redirect URI (AADSTS50011): the registration's Web redirect URI doesn't match `https://<service>.onrender.com/web/callback`
+exactly.
 
 ## Usage page (tool owners)
 
@@ -146,8 +165,9 @@ automatically, icons placed, failures, the most used icons, searches in Claude t
 icons), web page users, the Claude apps that connect (and whether each can show the panel), and Claude API tokens. It
 shows the last 7, 30, 90 or 365 days, and **Download CSV** exports that period's events for Excel.
 
-**Turn it on.** It needs the web page (above). In Render, **Environment**, add `ICON_USAGE_ADMINS`: the Odoo emails
-of the people who may see it, comma-separated. Save; Render redeploys. They open the address and sign in with Odoo;
+**Turn it on.** It needs the web page (above). In Render, **Environment**, add `ICON_USAGE_ADMINS`: the Microsoft
+account emails of the people who may see it, comma-separated. Save; Render redeploys. They open the address and sign in
+with Microsoft;
 signing in there leads to the usage page and starts no run. Anyone else signed in is turned away. The page's dates
 are in Jordan time (UTC+3, all year). Optional: `ICON_USAGE_UTC_OFFSET` (hours from UTC, e.g. `4` for the UAE),
 `ICON_USAGE=0` to stop recording.
@@ -180,11 +200,13 @@ Claude Code sends a deck you name by its path on your machine, so it needs no al
   download) sit behind that link, so it shouldn't be pasted anywhere shared. The panel calls that link straight from
   the designer's browser; the connector answers only Claude's panel origin (`*.claudemcpcontent.com`) and its own
   pages, and the panel may reach no other server (its declared CSP).
-- **Web page.** At `/web`, behind Odoo sign-in (`app/odoo.py`, ported from Image Studio). The password goes to Odoo
-  only and is never stored or logged. There is no sign-in database: the browser keeps HTTP-only cookies for `/web`,
-  sealed with AES-256-GCM under a key only the server holds (`web.key` on the disk), for who signed in, a two-factor
-  step in progress (15 minutes) and the trusted-device key Odoo gives a browser after a code (it skips the code only,
-  never the password). Runs started there are the same private runs as Claude's, with the same retention.
+- **Web page.** At `/web`, behind Microsoft sign-in (`app/entra.py`, ported from Proposals Hub): OpenID Connect with
+  PKCE against Prezlab's tenant only. The password and MFA stay with Microsoft; the service receives an ID token from
+  Microsoft's token endpoint in exchange for the client secret and checks its issuer, tenant, app, nonce and expiry.
+  The client secret travels only from the service to Microsoft. There is no sign-in database: the browser keeps
+  HTTP-only cookies for `/web`, sealed with AES-256-GCM under a key only the server holds (`web.key` on the disk), for
+  who signed in and a sign-in in progress (10 minutes, used once). Runs started there are the same private runs as
+  Claude's, with the same retention.
 - **Attached decks.** Claude sends the attachment from its code execution sandbox straight to the run's private link
   over HTTPS. The deck's contents never go through the chat.
 - **Library.** The panel's Library tab reads the library; adding and editing icons stays in the local tool, since
