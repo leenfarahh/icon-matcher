@@ -122,7 +122,8 @@ class Selector:
             add(-5, c, self.lib.get(icon_id), f"same icon as this label on slide {slide}")
         if item.icon_pick is not None:               # Claude chose: its pick is the only option
             if item.icon_pick:
-                add(0, item.icon_pick, self.lib.get(item.icon_pick), "Claude's pick")
+                add(0, item.icon_pick, self.lib.get(item.icon_pick), "Claude's pick" if not item.pick_from else
+                    f"Claude's pick for the same label on slide {item.pick_from}")
         else:
             for k, c in enumerate(dict.fromkeys(item.concepts or [item.concept])):
                 if not c:

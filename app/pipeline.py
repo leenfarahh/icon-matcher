@@ -113,18 +113,22 @@ def _offer(flags: list[Flag], picks: list[Pick], library: Library, settings, prs
     slide last) and the spot the chosen icon takes: the placeholder's place, in the color an icon there would
     get, with what's behind it (for previews). One icon per label: an icon placed for a different label is never
     offered, and in deck order each label's first option is its own (a label repeated on another slide is offered
-    the same one first; a different label gets it only after its other options). Returns notes for the report."""
+    the same one first, the icon placed for it elsewhere before all; a different label gets it only after its other
+    options). Returns notes for the report."""
     open_flags = [f for f in flags if f.item.placeholder]
     found, notes = concepts.closest([f.item for f in open_flags], library, settings.styles)
     on_slide = {(p.item.slide, p.icon.id) for p in picks}
     placed = {}                       # icon -> the label it stands for in the deck
     for p in picks:
         placed.setdefault(p.icon.id, label_of(p.item.text))
-    first = {}                        # label -> the icon offered first for it
+    first = {}                        # label -> the icon offered first for it: the one placed for it, if any
+    for icon_id, said in placed.items():
+        first.setdefault(said, icon_id)
     stand_ins = []
     for f, near in sorted(zip(open_flags, found), key=lambda fn: fn[0].item.slide):
         text, said = f.item.text.lower(), label_of(f.item.text)
-        usable = [i for i in dict.fromkeys([(f.item.unsure or ("",))[0], *f.options, f.item.icon_pick or "", *near])
+        usable = [i for i in dict.fromkeys([first.get(said, ""), (f.item.unsure or ("",))[0], *f.options,
+                                            f.item.icon_pick or "", *near])
                   if (icon := library.get(i)) and icon.style in settings.styles
                   and not any(a.lower() in text for a in icon.avoid_for) and placed.get(i, said) == said]
         others = {i for owner, i in first.items() if owner != said}

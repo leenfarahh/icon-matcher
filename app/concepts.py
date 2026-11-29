@@ -146,7 +146,7 @@ def _extract_llm(items, library, style, client=None) -> list[str]:
     system = [{"type": "text", "text": system_prompt(library, style),
                "cache_control": {"type": "ephemeral"}}]  # same for every batch: cached after the first
     known = {i.id: i.family for i in _pickable(library, style)}   # what Claude may name -> its family
-    invented, unsure = [], []
+    invented, rated = [], {}   # rated: item key -> how sure Claude was of its pick (1-5), for repeated labels
     enhanced = _enhance(client, items) if config.ENHANCE else []
 
     def run(batch):
@@ -179,9 +179,9 @@ def _extract_llm(items, library, style, client=None) -> list[str]:
             if pick and pick not in known:   # rule 3: a name not in the library counts as no icon
                 invented.append(pick)
                 pick = ""
+            rated[_key(i)] = config.MIN_FIT if fit is None else fit
             if pick and fit is not None and fit < config.MIN_FIT:   # not sure enough: a designer chooses instead
                 i.unsure = (pick, fit)
-                unsure.append(pick)
                 pick = ""
             i.icon_pick, i.concept, i.concepts = pick, pick or None, [pick] if pick else []
         return None
@@ -192,12 +192,13 @@ def _extract_llm(items, library, style, client=None) -> list[str]:
         results = [(items, results[0][1], True)]
     elif len(batches) > 1:
         results += _parallel(run, batches[1:])
+    _same_label_same_answer(items, rated)
 
     notes = list(enhanced)
     if invented:
         notes.append(f"Claude named {len(invented)} icons that aren't in the library "
                      f"({', '.join(sorted(set(invented))[:5])}); those items got no icon")
-    if unsure:
+    if unsure := [i for i in items if i.unsure]:
         notes.append(f"Claude wasn't sure enough of {len(unsure)} icons (fit below {config.MIN_FIT} of 5, "
                      "ICON_MIN_FIT): their sets were left for a designer, Claude's pick offered first")
     failed = [r for r in results if r]
@@ -208,6 +209,31 @@ def _extract_llm(items, library, style, client=None) -> list[str]:
     reasons = "; ".join(dict.fromkeys(reason for _, reason, _ in failed))
     return notes + [f"Claude couldn't label {len(stand_in)} of {len(items)} items ({reasons}); "
                     "keyword matching was used for them, so expect rougher picks there"]
+
+
+def _same_label_same_answer(items, rated: dict):
+    """A label repeated on other slides (the same words: case, numbering, punctuation and line breaks aside, as
+    label_of reads them) gets one answer deck-wide: the surest pick Claude gave it anywhere (highest fit, then the
+    earliest slide). Claude rates each slide in its own batch, so the same heading can come back sure on one slide and
+    unsure, or with another icon, on the next; and slides are decided in order, so a later slide's sure answer would
+    otherwise never reach an earlier one. A slide where the label appears twice keeps Claude's answers (an icon goes
+    on a slide once). Labels Claude found nothing for anywhere stay as they are."""
+    same = defaultdict(list)
+    for i in items:
+        if i.icon_pick is not None:   # None: its batch failed and keyword matching stands in
+            same[label_of(i.text)].append(i)
+    for repeats in same.values():
+        per_slide = defaultdict(list)
+        for i in repeats:
+            per_slide[i.slide].append(i)
+        sure = [i for i in repeats if i.icon_pick]
+        if len(per_slide) < 2 or not sure:
+            continue
+        best = max(sure, key=lambda i: (rated.get(_key(i), 0), -i.slide))
+        for i in (only[0] for only in per_slide.values() if len(only) == 1):
+            if i.icon_pick != best.icon_pick:
+                i.icon_pick, i.concept, i.concepts = best.icon_pick, best.icon_pick, [best.icon_pick]
+                i.unsure, i.pick_from = None, best.slide
 
 
 def _batches(items, size: int = BATCH) -> list[list]:

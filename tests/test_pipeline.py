@@ -1950,6 +1950,59 @@ def test_icons_claude_isnt_sure_of_are_left_for_a_designer(tmp_path, monkeypatch
     assert '"fit":<1 to 5>' in concepts.system_prompt(lib, "outline")
 
 
+def test_a_heading_repeated_on_other_slides_gets_the_surest_answer_claude_gave_it(tmp_path):
+    """Claude rates each slide on its own, so the same heading can come back sure on slide 3 and unsure (or with
+    another icon) on slide 1, and slide 1 is decided first. Every repeat takes the surest answer, so both slides get
+    the same icons whatever their order; numbering, punctuation and line breaks don't make a heading different."""
+    from app import concepts, selector
+    lib = make_library(tmp_path / "lib")
+    texts = {(1, 0): "Problem/\vOpportunity Definition", (1, 1): "Context\v& Challenges",
+             (3, 0): "1. Problem/ Opportunity Definition", (3, 1): "2. Context & Challenges",
+             (5, 0): "Problem / opportunity definition", (5, 1): "Problem / opportunity definition"}   # twice on 5
+    items = [pick_item(s, k, t, None, f"row{s}") for (s, k), t in texts.items()]
+    for i in items:
+        i.icon_pick = None
+
+    def answer(t):   # (icon, fit): slide 3's numbered headings are the sure ones
+        numbered = t[:2] in ("1.", "2.")
+        if "Context" in t:
+            return ("people-team", 4) if numbered else ("people-team", 2)
+        return ("finance-growth-chart", 5) if numbered else ("risk-shield", 3)
+
+    fake = FakeClaude(icon=lambda t: answer(t)[0], fit=lambda t: answer(t)[1])
+    assert concepts._extract_llm(items, lib, "outline", client=fake) == []          # nobody left unsure
+    assert [(i.slide, i.icon_pick, i.pick_from) for i in items[:4]] == [
+        (1, "finance-growth-chart", 3), (1, "people-team", 3),                      # took slide 3's answers
+        (3, "finance-growth-chart", None), (3, "people-team", None)]
+    assert items[1].unsure is None
+    assert [i.icon_pick for i in items[4:]] == ["risk-shield", "risk-shield"]       # twice on one slide: as Claude said
+    got, flags = selector.Selector(lib, tier_settings()).pick_all(items[:4])
+    assert flags == [] and [(p.item.slide, p.icon.id) for p in got] == [
+        (1, "finance-growth-chart"), (1, "people-team"), (3, "finance-growth-chart"), (3, "people-team")]
+    assert got[0].reason == "Claude's pick for the same label on slide 3"
+
+    items = [pick_item(s, 0, "Market entry", None) for s in (1, 2)]                 # unsure everywhere: unchanged
+    for i in items:
+        i.icon_pick = None
+    concepts._extract_llm(items, lib, "outline", client=FakeClaude(icon="risk-shield", fit=lambda t: 2))
+    assert [(i.icon_pick, i.unsure) for i in items] == [("", ("risk-shield", 2))] * 2
+
+
+def test_a_flagged_placeholder_is_offered_first_the_icon_its_heading_has_elsewhere(tmp_path):
+    from app.models import DeckSettings, Flag, Item, Pick
+    lib = make_library(tmp_path / "lib")
+    prs = Presentation()
+    for _ in range(3):
+        prs.slides.add_slide(prs.slide_layouts[6])
+    flagged = Item(slide=1, shape_id=1, text="Problem/\vOpportunity Definition", kind="card", left=1, top=1, w=1, h=1,
+                   placeholder={"id": 99, "box": (1, 1, 0.5, 0.5), "ids": [99]})
+    placed = Pick(Item(slide=3, shape_id=5, text="1. Problem/ Opportunity Definition", kind="card", left=5, top=1,
+                       w=1, h=1), lib.get("risk-shield"), "", [])
+    flags = [Flag(flagged, "", ["people-team", "finance-growth-chart"])]
+    pipeline._offer(flags, [placed], lib, DeckSettings("outline", "4F81BD", {}, {}), prs)
+    assert flags[0].options[0] == "risk-shield"    # what slide 3's same heading got, before Claude's closest icons
+
+
 def test_claude_reads_each_card_once_before_picking(tmp_path, monkeypatch):
     """The prompt enhancement: a first request reads each item (what it means, what its icon could show), once per
     label, and the picks are made with that brief in hand. If the reading fails, the picks go ahead without it."""

@@ -150,10 +150,13 @@ family, all or nothing). Sets that break one go back to Claude **once**, with th
 broken; a set that still breaks one is flagged with the reason. The selector then applies the hard rules (style,
 `avoid_for`, regional block list, an icon once per slide, all or none per set) and **one icon per label**
 deck-wide: a recurring heading keeps the icon it got first, where its set still holds, and an icon standing for
-one label never goes on a different one (Claude is told the same, and a batch that breaks it goes back once). A
-set's icons only count as taken once it's placed. Flagged placeholders are never offered an icon placed for
-another label, and each label gets its own first option; a designer who chooses a used icon anyway gets a
-warning in the panel and in `choose_icons`.
+one label never goes on a different one (Claude is told the same, and a batch that breaks it goes back once).
+Since Claude rates each slide in its own batch, a heading repeated on other slides first takes the surest answer
+Claude gave it anywhere in the deck (`concepts._same_label_same_answer`), so an earlier slide isn't left unsure
+where a later one was sure; its "Why" says which slide the pick came from. A set's icons only count as taken once
+it's placed. Flagged placeholders are never offered an icon placed for another label, a heading placed elsewhere
+is offered that same icon first, and each label gets its own first option; a designer who chooses a used icon
+anyway gets a warning in the panel and in `choose_icons`.
 
 Without a key, or when the API fails, keyword matching finds up to three ideas per item and the concept map and
 tags find their icons, with the same rules.
