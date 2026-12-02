@@ -89,6 +89,10 @@ Flag the item, place nothing, and say why in the report when:
   columns, a list) rather than leave one card blank or force a poor icon. A
   half-iconed set looks unfinished. If the designer asks for icons on the
   others anyway, place them and note the gap.
+- PL placeholders are that request: the designer put one on every item. Each
+  placeholder with an honest icon gets it, and only the others are flagged,
+  for the designer to fill in the same panel. A placeholder slide with no
+  icons holds back no other slide.
 - There is no room: no free space above a card heading, a list over seven
   bullets, a table cell, a chart. Do not shrink or move content to make room
   beyond the small indent a list or row needs.

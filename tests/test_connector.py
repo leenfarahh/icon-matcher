@@ -79,8 +79,8 @@ def rpc(c, method, params=None):
 
 
 def flagged_deck(path):
-    """Two PL placeholders on one slide: the small library has an icon for one label but not the other, so the
-    slide's set is flagged whole and a designer chooses."""
+    """Two PL placeholders on one slide: the small library has an icon for one label but not the other, so
+    'Revenue growth' gets its icon and 'Quarterly outlook' is flagged for a designer to choose."""
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
     slide = prs.slides.add_slide(prs.slide_layouts[6])
@@ -266,9 +266,9 @@ def test_flagged_placeholders_get_the_icons_the_designer_chose_or_uploaded(env, 
     with client() as c:
         told, panel = start(c)
         result = run_deck(c, panel["base"], deck).json()
-        assert result["picks"] == [] and [f["item"]["text"] for f in result["flags"]] == ["Revenue growth",
-                                                                                          "Quarterly outlook"]
-        assert all(f["spot"] for f in result["flags"])
+        assert [(p["item"]["text"], p["icon"]["id"]) for p in result["picks"]] == [("Revenue growth",
+                                                                                     "finance-growth-chart")]
+        assert [f["item"]["text"] for f in result["flags"]] == ["Quarterly outlook"] and result["flags"][0]["spot"]
         job = panel["base"] + f"jobs/{told['run_id']}/"
         shot = c.get(job + "slides/1.png", headers={"Origin": PANEL})             # no PowerPoint here: a blank slide,
         assert shot.status_code == 404 and shot.json()["detail"] == \
@@ -285,30 +285,28 @@ def test_flagged_placeholders_get_the_icons_the_designer_chose_or_uploaded(env, 
         bad = c.post(job + "uploads", files={"file": ("notes.svg", "not an icon", "image/svg+xml")})
         assert bad.status_code == 400 and isinstance(bad.json()["detail"], list)
 
-        added = c.post(job + "apply", json={"choices": {"0": "finance-growth-chart", "1": mine["id"]}}).json()
-        assert added["added"] == 2
+        added = c.post(job + "apply", json={"picks": [0], "choices": {"0": mine["id"]}}).json()   # as the panel
+        assert added["added"] == 2                                                          # sends it in replace mode
         (env / "copy.pptx").write_bytes(c.get(job + "download").content)
         shapes = [s.name for s in Presentation(env / "copy.pptx").slides[0].shapes]
-        assert sum(n.startswith("Icon - ") for n in shapes) == 2 and "PL logo" not in shapes
+        assert sum(n.startswith("Icon - ") for n in shapes) == 2 and "PL logo" not in shapes   # the pick and the upload
 
 
 def test_a_designer_choosing_an_icon_used_for_another_label_is_warned_in_the_panel_and_in_chat(env):
     deck = env / "deck.pptx"
-    flagged_deck(deck)                                    # "Revenue growth" and "Quarterly outlook", both flagged
+    flagged_deck(deck)                       # "Revenue growth" gets the growth chart, "Quarterly outlook" is flagged
     with client() as c:
         told, panel = start(c)
         result = run_deck(c, panel["base"], deck).json()
-        assert [f["item"]["label"] for f in result["flags"]] == ["revenue growth", "quarterly outlook"]
-        added = c.post(panel["base"] + f"jobs/{told['run_id']}/apply",
-                       json={"choices": {"0": "finance-growth-chart", "1": "finance-growth-chart"}}).json()
+        assert [f["item"]["label"] for f in result["flags"]] == ["quarterly outlook"]
+        added = c.post(panel["base"] + f"jobs/{told['run_id']}/apply",          # the panel sends the picks too
+                       json={"picks": [0], "choices": {"0": "finance-growth-chart"}}).json()
         assert added["added"] == 2 and added["warnings"] == [
             '"Quarterly outlook" (slide 1): finance-growth-chart is already used for "Revenue growth" on slide 1. '
             "Clients may read the two as the same thing, so choose another icon unless that's intended."]
-        chat = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "finance-growth-chart",
-                                                                        "1": "finance-growth-chart"})[1]
+        chat = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "finance-growth-chart"})[1]
         assert chat["warnings"] == added["warnings"] and "Pass on each warning" in chat["next"]
-        clean = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "finance-growth-chart",
-                                                                         "1": "people-team"})[1]
+        clean = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "people-team"})[1]
         assert clean["warnings"] == [] and "warning" not in clean["next"]
 
 
@@ -328,7 +326,7 @@ def test_filled_icons_need_the_designers_okay_in_the_connector(env):
         assert call(c, "choose_icons", run_id=told["run_id"], choices={"0": "pin-solid"}) == \
             (True, "pin-solid is a filled icon: filled icons are used only when the designer okays them")
         added = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "pin-solid"}, allow_filled=True)[1]
-        assert added["icons_in_copy"] == 1
+        assert added["icons_in_copy"] == 2                                       # the growth chart and the pin
 
         told, panel = start(c, allow_filled=True)                                 # Claude only pre-ticks the box
         assert panel["allow_filled"] is True and c.get(panel["base"] + "state").json()["allow_filled"] is True

@@ -166,19 +166,26 @@ def _families(offer: list[list]) -> list[list[list]]:
 
 
 def _decide(family: list[list], sel: Selector, placer) -> tuple[list, list[Flag]]:
-    """Pick and place a family of sets (same structure, different slides): all of them get icons or none."""
+    """Pick and place a family of sets (same structure, different slides): all of them get icons or none.
+    Sets of PL placeholders are decided one by one: each placeholder that passes the rules gets its icon, the
+    rest are flagged for the designer, and a slide that gets none holds no other slide back."""
+    if len(family) > 1 and all(i.placeholder for m in family for i in m):
+        found = [_decide([m], sel, placer) for m in family]
+        return [p for got, _ in found for p in got], [f for _, lost in found for f in lost]
     before = sel.snapshot()
-    chosen, failed = [], {}
+    chosen, failed, gaps = [], {}, []
     for k, members in enumerate(family):
         set_picks, set_flags = sel.pick_set(members)
-        if set_flags:
+        if set_flags and not set_picks:
             failed[k] = set_flags
+        else:
+            gaps += set_flags   # placeholders that got no icon beside the ones that did
         chosen.append(set_picks)
     if not failed:
         placed = placer.place_family(chosen)
         failed = {k: f for k, f in enumerate(placed) if f}
     if not failed:
-        return [p for c in chosen for p in c], []
+        return [p for c in chosen for p in c], gaps
     sel.restore(before)
     flags = []
     slides = sorted({m[0].slide for m in family})

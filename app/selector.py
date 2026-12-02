@@ -228,9 +228,14 @@ class Selector:
         self.ledger, self.used_by, self.on_slide, self.labels, self.owners = (type(s)(s) for s in snapshot)
 
     def pick_set(self, members: list[Item]) -> tuple[list[Pick], list[Flag]]:
-        """Restraint: a set gets icons on every member or none, each icon once on the slide, all one family."""
+        """Restraint: a set gets icons on every member or none, each icon once on the slide, all one family.
+        PL placeholders are the exception: the designer asked for an icon on each, and the ones left go to them to
+        choose, so the members that pass every rule get theirs and only the others are flagged (style guide,
+        Restraint: "if the designer asks for icons on the others anyway, place them and note the gap")."""
         choices = [self._choices(m) if m.concept else [] for m in members]
         best = self._assign_set(choices) if all(choices) else None
+        if best is None and len(members) > 1 and all(m.placeholder for m in members):
+            return self._pick_placeholders(members, choices)
         if best is None:
             culprit, reason = self._why_not(members, choices)
             if len(members) == 1:
@@ -240,6 +245,36 @@ class Selector:
             return [], [Flag(m, f"set left without icons: {reason}{where}",
                              [o[2].id for o in opts[:3]] or ([m.unsure[0]] if m.unsure else []))
                         for m, opts in zip(members, choices)]
+        return self._commit(members, choices, best), []
+
+    def _pick_placeholders(self, members: list[Item], choices: list[list[tuple]]) -> tuple[list[Pick], list[Flag]]:
+        """A set of placeholders that can't all get icons: in slide order, each member joins while the ones
+        accepted so far still have an assignment (one family, an icon once on the slide); the rest are flagged
+        with their own reason."""
+        accepted, best = [], None
+        for k, opts in enumerate(choices):
+            if opts and (got := self._assign_set([choices[j] for j in accepted + [k]])):
+                accepted, best = accepted + [k], got
+        taken = {o[2].id for o in best or []}
+        picks = self._commit([members[k] for k in accepted], [choices[k] for k in accepted], best) if best else []
+        flags = []
+        for k, m in enumerate(members):
+            if k in accepted:
+                continue
+            _, reason = self._why_not([m], [choices[k]])
+            ids = [o[2].id for o in choices[k]]
+            if ids and all(i in taken for i in ids):   # an icon goes on a slide once
+                reason = (f"Claude gave it {m.icon_pick}, which another placeholder on this slide already has"
+                          if m.icon_pick else f"its icons ({', '.join(ids[:3])}) are already used for other "
+                                              "placeholders on this slide")
+            elif ids:   # its icons are in another family than the ones placed (a set never mixes them)
+                reason = (f"its icons ({', '.join(ids[:3])}) would mix icon families with the placeholders on this "
+                          "slide that got one")
+            flags.append(Flag(m, reason, ids[:3] or ([m.unsure[0]] if m.unsure else [])))
+        return picks, flags
+
+    def _commit(self, members, choices, best) -> list[Pick]:
+        """Record an assignment (the ledgers that keep one icon per label) and turn it into picks."""
         picks = []
         for m, opts, (_, c, icon, why, alts, said) in zip(members, choices, best):
             if m.icon_pick is not None:
@@ -253,7 +288,7 @@ class Selector:
             m.concept = c
             self._remember(c, icon.id, m.slide, said, m.text)
             picks.append(Pick(m, icon, why, alts[:2]))
-        return picks, []
+        return picks
 
     def pick_all(self, items: list[Item]) -> tuple[list[Pick], list[Flag]]:
         picks, flags = [], []

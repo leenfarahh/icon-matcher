@@ -142,8 +142,13 @@ Icons: Claude picks **one icon per item** by meaning, from its own knowledge of 
 terms; no house picks) and the slides' candidate sets, each set as one slide entry of numbered points (a
 headline and a gist), and returns `{"choices":[{"slide", "point", "icon"}]}`. Its rules: exact library names,
 "" when nothing genuinely fits (but a reasonable metaphor beats ""), no icon twice on a slide, one family per
-slide, all or nothing per slide. One call per ~60 items, whole slides together; the library is cached after the
-first call.
+slide, all or nothing per slide, except on slides marked "PL placeholders", where each point gets its own best
+icon. One call per ~60 items, whole slides together; the library is cached after the first call.
+
+**PL placeholders are filled one by one.** The designer put a placeholder on every point and fills what's left
+in the panel, so each placeholder whose icon passes every rule gets it, and only the others are flagged, each
+with its own reason (style guide, Restraint). A placeholder slide that gets no icons holds back no slide built
+like it. Icons the tool adds where there are no placeholders stay all or none per set.
 
 The code checks every set's choices against the rules it can verify (names in the library, no repeats, one
 family, all or nothing). Sets that break one go back to Claude **once**, with their earlier choices and the rule

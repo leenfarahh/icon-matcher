@@ -1433,6 +1433,12 @@ def test_sets_that_break_a_rule_go_back_to_claude_once(tmp_path):
     assert [i.icon_pick for i in items] == ["people", "x-mark", "growth-arrow"]
     assert concepts._broken(["growth-arrow", "people-ring", ""], {"growth-arrow": "simple", "people-ring": "detailed"}) \
         == 'rule 5 (it mixes the detailed and simple families), rule 6 (some points got "" and others an icon)'
+    marked = [pick_item(4, k, t, None) for k, t in enumerate(["Revenue growth", "Systems map"])]
+    for i in marked:   # PL placeholders: the designer fills what's left, so icons beside "" break nothing
+        i.placeholder = {"id": 9, "box": (1, 1, 0.5, 0.5), "ids": [9]}
+    assert concepts._broken(["growth-arrow", ""], {"growth-arrow": "simple"}, marked) == ""
+    assert "SLIDE 0 (deck slide 4, PL placeholders)" in concepts._describe([marked])
+    assert "PL placeholders" not in concepts._describe([[pick_item(5, 0, "Revenue growth", None)]])
 
 
 def test_an_icon_is_used_once_per_slide(tmp_path):
@@ -1637,8 +1643,8 @@ def test_add_mode_fills_placeholders_and_finds_spots_only_on_other_slides(tmp_pa
 
 
 def growth_and_steps_deck(path):
-    """Two PL placeholders over 'Revenue growth' and 'Next steps'. 'Next steps' has no metaphor, so the set is
-    flagged."""
+    """Two PL placeholders over 'Revenue growth' and 'Next steps'. 'Next steps' has no metaphor: it is flagged for
+    the designer, and 'Revenue growth' still gets its icon."""
     from pptx.enum.dml import MSO_THEME_COLOR
     prs = Presentation()
     prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
@@ -1649,12 +1655,74 @@ def growth_and_steps_deck(path):
     prs.save(path)
 
 
-def test_flagged_placeholders_offer_the_closest_icons_and_take_the_one_chosen(tmp_path):
-    """'Revenue growth' offers its closest icons, with the spot, color and background its icon would get; the one a
-    designer chooses replaces its placeholder. 'Next steps' offers none but still takes an icon from the library."""
-    from app import colors
+def test_placeholders_get_the_icons_that_pass_and_only_the_rest_are_flagged(tmp_path):
+    """The designer asked for an icon on every PL placeholder, so one weak label no longer empties its slide: the
+    others get their icons (one family, an icon once on the slide) and the weak one is flagged with its own reason.
+    Icons the tool adds where there are no placeholders stay all or none."""
+    from app.selector import Selector
+    lib = make_library(tmp_path / "lib")
+    box = {"id": 99, "box": (1, 1, 0.5, 0.5), "ids": [99]}
+
+    def row(slide, placeholder=True):
+        items = [pick_item(slide, k, t, p, f"row{slide}") for k, (t, p) in enumerate(
+            [("Revenue growth", "finance-growth-chart"), ("Systems map", ""), ("Team expansion", "people-team")])]
+        items[1].unsure = ("risk-shield", 1)                         # Claude rated its best icon 1 of 5
+        for i in items:
+            i.placeholder = dict(box) if placeholder else None
+        return items
+    picks, flags = Selector(lib, tier_settings()).pick_set(row(1))
+    assert [(p.item.text, p.icon.id) for p in picks] == [("Revenue growth", "finance-growth-chart"),
+                                                          ("Team expansion", "people-team")]
+    assert [f.item.text for f in flags] == ["Systems map"] and flags[0].options == ["risk-shield"]
+    assert flags[0].reason == "Claude wasn't sure enough: its best icon, risk-shield, fits 1 of 5, below the bar of 3"
+
+    picks, flags = Selector(lib, tier_settings()).pick_set(row(2, placeholder=False))
+    assert picks == [] and len(flags) == 3 and all(f.reason.startswith("set left without icons") for f in flags)
+
+    same = [pick_item(3, k, t, "people-team", "row3") for k, t in enumerate(["Team expansion", "Talent pool"])]
+    for i in same:
+        i.placeholder = dict(box)
+    picks, flags = Selector(lib, tier_settings()).pick_set(same)      # an icon once per slide: the first keeps it
+    assert [p.item.text for p in picks] == ["Team expansion"] and [f.item.text for f in flags] == ["Talent pool"]
+    assert flags[0].reason == "Claude gave it people-team, which another placeholder on this slide already has"
+
+
+def test_a_placeholder_slide_without_icons_holds_back_no_slide_like_it(tmp_path):
+    """Two slides built alike (one structure): the second's labels have no icon, the first still gets its icons."""
+    from app import deck
+    lib = placeholder_library(tmp_path)
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    for texts in (("Revenue growth", "Team expansion"), ("Next steps", "Quarterly outlook")):
+        slide = prs.slides.add_slide(prs.slide_layouts[6])
+        for x, text in zip((1, 5), texts):
+            pl_logo(slide.shapes, x + 1, 2.0, 0.6)
+            slide.shapes.add_textbox(Inches(x), Inches(2.9), Inches(3), Inches(0.6)).text_frame.text = text
+    prs.save(tmp_path / "d.pptx")
+    items = deck.read_items(Presentation(tmp_path / "d.pptx"), refs=lib.placeholders)
+    assert len({i.family for i in items if i.placeholder}) == 1         # the same structure on both slides
+    r = pipeline.run(tmp_path / "d.pptx", lib, "replace")
+    assert [(p.item.slide, p.icon.id) for p in r.picks] == [(1, "finance-growth-chart"), (1, "people-team")]
+    assert [(f.item.slide, f.item.text) for f in r.flags] == [(2, "Next steps"), (2, "Quarterly outlook")]
+    assert not any("held back" in f.reason for f in r.flags)
+
+
+def test_flagged_placeholders_offer_the_closest_icons_and_take_the_one_chosen(tmp_path, monkeypatch):
+    """Claude wasn't sure enough of 'Revenue growth' (2 of 5): it offers Claude's pick first among its closest
+    icons, with the spot, color and background its icon would get; the one a designer chooses replaces its
+    placeholder. 'Next steps' offers none but still takes an icon from the library."""
+    from app import colors, concepts
     lib = placeholder_library(tmp_path)
     growth_and_steps_deck(tmp_path / "d.pptx")
+    keywords = concepts.extract
+
+    def unsure_of_growth(items, library, styles):
+        notes = keywords(items, library, styles)
+        for i in items:
+            if i.text == "Revenue growth":   # as Claude leaves an item it rated below ICON_MIN_FIT
+                i.icon_pick, i.unsure, i.concept, i.concepts = "", ("finance-growth-chart", 2), None, []
+        return notes
+    monkeypatch.setattr(concepts, "extract", unsure_of_growth)
     saved = json.loads(json.dumps(report.to_dict(pipeline.run(tmp_path / "d.pptx", lib, "replace"))))
     assert saved["picks"] == [] and [f["item"]["text"] for f in saved["flags"]] == ["Revenue growth", "Next steps"]
     growth, steps = saved["flags"]
@@ -1695,8 +1763,8 @@ def test_review_screen_shows_flagged_slides_and_adds_the_icons_chosen(tmp_path, 
     shots = [client.get(f"/jobs/{job}/slides/1.png") for _ in range(2)]
     assert [s.content for s in shots] == [b"png", b"png"] and rendered == [("d_icons.pptx", [1], 1.78)]   # once
     assert client.get(f"/jobs/{job}/slides/2.png").status_code == 404           # no flagged placeholder there
-    assert client.post(f"/jobs/{job}/apply", json={"choices": {"1": "no-such-icon"}}).status_code == 400
-    added = client.post(f"/jobs/{job}/apply", json={"choices": {"1": "people-team"}})   # found by search
+    assert client.post(f"/jobs/{job}/apply", json={"choices": {"0": "no-such-icon"}}).status_code == 400
+    added = client.post(f"/jobs/{job}/apply", json={"choices": {"0": "people-team"}})   # found by search
     assert added.status_code == 200 and added.json()["added"] == 1
     client.get(f"/jobs/{job}/slides/1.png")
     assert len(rendered) == 2                                                    # the new copy, rendered afresh
@@ -1722,8 +1790,8 @@ def test_a_designer_can_upload_an_icon_for_a_placeholder(tmp_path, monkeypatch):
     upload = up.json()
     assert up.status_code == 200 and upload["id"].startswith("upload:") and upload["name"] == "steps.svg"
     assert 'stroke="#C0504D"' in client.get(f"/jobs/{job}/uploads/{upload['id'][7:]}.svg?color=C0504D").text
-    assert client.post(f"/jobs/{job}/apply", json={"choices": {"1": "upload:000000000000"}}).status_code == 400
-    added = client.post(f"/jobs/{job}/apply", json={"choices": {"1": upload["id"]}})
+    assert client.post(f"/jobs/{job}/apply", json={"choices": {"0": "upload:000000000000"}}).status_code == 400
+    added = client.post(f"/jobs/{job}/apply", json={"choices": {"0": upload["id"]}})   # 'Next steps', the one flagged
     assert added.status_code == 200 and added.json()["added"] == 1
     shapes = list(colors.leaves(Presentation(next((tmp_path / "jobs" / job).glob("*_icons.pptx"))).slides[0].shapes,
                                 groups=True))
@@ -1934,8 +2002,8 @@ def test_icons_claude_isnt_sure_of_are_left_for_a_designer(tmp_path, monkeypatch
         i.icon_pick = None
     fake = FakeClaude(icon=lambda t: picks[t], fit=lambda t: sure[t])
     notes = concepts._extract_llm(items, lib, "outline", client=fake)
-    assert notes == ["Claude wasn't sure enough of 1 icons (fit below 3 of 5, ICON_MIN_FIT): their sets were left "
-                     "for a designer, Claude's pick offered first"]
+    assert notes == ["Claude wasn't sure enough of 1 icons (fit below 3 of 5, ICON_MIN_FIT): they were left for a "
+                     "designer, Claude's pick offered first (away from PL placeholders, with the rest of their set)"]
     assert [i.icon_pick for i in items] == ["finance-growth-chart", "", "risk-shield", "risk-shield"]
     assert items[1].unsure == ("people-team", 2)
     got, flags = selector.Selector(lib, tier_settings()).pick_all(items)

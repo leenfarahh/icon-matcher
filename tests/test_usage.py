@@ -62,17 +62,17 @@ def test_placeholders_filled_by_hand_count_as_designers_choices(env):
     with client() as c:
         told, panel = start(c)
         report = run_deck(c, panel["base"], deck).json()
-        assert report["flags"] and not report["picks"]
-        error, done = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "people-team", "1": "risk-shield"})
+        assert len(report["flags"]) == 1 and len(report["picks"]) == 1      # 'Quarterly outlook' is left to choose
+        error, done = call(c, "choose_icons", run_id=told["run_id"], choices={"0": "risk-shield"})
         assert not error, done
     [ran] = rows("deck_run")
-    assert ran["placeholders"] == 2 and ran["placeholders_filled"] == 0 and ran["flagged"] == 2
+    assert ran["placeholders"] == 2 and ran["placeholders_filled"] == 1 and ran["flagged"] == 1
     [added] = rows("icons_added")
-    assert added["via"] == "chat" and added["chosen"] == 2 and added["uploads"] == 0
-    assert added["icons"] == ["people-team", "risk-shield"]
+    assert added["via"] == "chat" and added["chosen"] == 1 and added["uploads"] == 0
+    assert added["icons"] == ["risk-shield"]
     s = usage.summary(30)
-    assert (s["placeholders"], s["placeholders_filled"], s["chosen"]) == (2, 0, 2)
-    assert dict(s["icons"]) == {"people-team": 1, "risk-shield": 1}
+    assert (s["placeholders"], s["placeholders_filled"], s["chosen"]) == (2, 1, 1)
+    assert dict(s["icons"]) == {"finance-growth-chart": 1, "risk-shield": 1}
 
 
 def test_the_claude_app_comes_from_the_handshake_or_the_request_itself(env):

@@ -3,7 +3,7 @@ enhancer): what it means to the deck's audience and what an icon for it could dr
 picks ONE library icon per item by meaning, from its own knowledge of visual metaphors and that brief (it gets the
 icon library, not the concept map). Each candidate set goes to it as one slide entry, and it follows the rules in
 SYSTEM: exact library names, one icon per label (never twice on a slide, never on two different labels), one style
-family per slide, all or nothing, and an honest
+family per slide, all or nothing except on PL placeholder slides, and an honest
 fit (1-5) for each pick. Without a key, or when the API fails, keyword matching finds up to three ideas and the
 selector looks their icons up in the concept map and tags. For PL placeholders still left without an icon, a second
 request (CLOSEST) ranks the nearest icons for a designer to choose from."""
@@ -49,8 +49,10 @@ Rules
    categories sharing an icon look like an error. A label repeated on other slides (the same category shown again)
    gets the same icon each time.
 5. Keep each slide consistent: {style_rule}
-6. All or nothing per slide: if any point on a slide gets "" (no icon at all), return "" for every point on that slide. A
-   half-matched row of icons looks worse than the original icons.
+6. All or nothing per slide: if any point on a slide gets "" (no icon at all), return "" for every point on that
+   slide. A half-matched row of icons looks worse than the original icons. Slides marked "PL placeholders" are the
+   exception: the designer put a placeholder on every point and fills the rest by hand, so there give each point
+   its own best icon and honest fit, and "" only to a point with no genuine match.
 7. Use the slide and point numbers exactly as given (they start at 0). Return one entry for every point of every
    slide.
 8. Return JSON only, in the output format below. No commentary.
@@ -164,7 +166,7 @@ def _extract_llm(items, library, style, client=None) -> list[str]:
                 if first is not i and first not in g and label_of(first.text) != label_of(i.text):
                     clashes.append(f'rule 4 ("{pick}" is already the icon for "{headline(first.text)}" on deck '
                                    f'slide {first.slide})')
-            broken = ", ".join(filter(None, [_broken(got, known), *dict.fromkeys(clashes)]))
+            broken = ", ".join(filter(None, [_broken(got, known, g), *dict.fromkeys(clashes)]))
             if broken:
                 earlier = ", ".join(f'{p} = "{pick}"' for p, pick in enumerate(got))
                 notes[_key(g[0])] = f"Earlier choices: {earlier}. Broke {broken}."
@@ -200,7 +202,8 @@ def _extract_llm(items, library, style, client=None) -> list[str]:
                      f"({', '.join(sorted(set(invented))[:5])}); those items got no icon")
     if unsure := [i for i in items if i.unsure]:
         notes.append(f"Claude wasn't sure enough of {len(unsure)} icons (fit below {config.MIN_FIT} of 5, "
-                     "ICON_MIN_FIT): their sets were left for a designer, Claude's pick offered first")
+                     "ICON_MIN_FIT): they were left for a designer, Claude's pick offered first (away from PL "
+                     "placeholders, with the rest of their set)")
     failed = [r for r in results if r]
     if not failed:
         return notes
@@ -267,15 +270,17 @@ def _groups(batch) -> list[list[Item]]:
     return groups
 
 
-def _broken(got: list[str], known: dict) -> str:
-    """The rules a set's choices break, of those code can check (3 to 6); "" when it keeps them all."""
+def _broken(got: list[str], known: dict, members: list[Item] | None = None) -> str:
+    """The rules a set's choices break, of those code can check (3 to 6); "" when it keeps them all. With the set's
+    members: a set of PL placeholders may mix icons and "" (rule 6's exception)."""
     named = [g for g in got if g]
     problems = [f'rule 3 ("{g}" is not in the ICON LIBRARY)' for g in dict.fromkeys(named) if g not in known]
     problems += [f'rule 4 ("{g}" is used twice)' for g in dict.fromkeys(named) if named.count(g) > 1]
     families = sorted({known[g] for g in named if known.get(g)})
     if len(families) > 1:
         problems.append(f"rule 5 (it mixes the {' and '.join(families)} families)")
-    if named and len(named) < len(got):
+    placeholders = bool(members) and all(m.placeholder for m in members)
+    if named and len(named) < len(got) and not placeholders:
         problems.append('rule 6 (some points got "" and others an icon)')
     return ", ".join(problems)
 
@@ -287,7 +292,8 @@ def _describe(groups, notes=None) -> str:
     lines.append("SLIDES")
     for n, members in enumerate(groups):
         title = " ".join(members[0].slide_title.split())[:160]
-        lines.append(f"SLIDE {n} (deck slide {members[0].slide}" + (f', title: "{title}")' if title else ")"))
+        marked = ", PL placeholders" if all(m.placeholder for m in members) else ""   # rule 6's exception
+        lines.append(f"SLIDE {n} (deck slide {members[0].slide}{marked}" + (f', title: "{title}")' if title else ")"))
         for p, i in enumerate(members):
             head, *rest = [line.strip() for line in i.text.splitlines() if line.strip()] or [""]
             gist = " ".join(" ".join(rest).split())[:200]
